@@ -11,6 +11,9 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/siliconsig
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -31,6 +34,23 @@ jobs:
         run: python -m build
       - name: Build standalone binary
         run: bash scripts/build_binary.sh
+      - name: Smoke-test standalone binary
+        run: |
+          ./dist/siliconsig --version
+          ./dist/siliconsig --help > /dev/null
+      - name: Import release GPG key and sign artifacts
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.SILICONSIG_GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.SILICONSIG_GPG_PASSPHRASE }}
+        run: |
+          mkdir -p "$HOME/.gnupg"
+          chmod 700 "$HOME/.gnupg"
+          printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --import
+          for artifact in dist/*.whl dist/*.tar.gz dist/siliconsig; do
+            printf '%s\n' "$GPG_PASSPHRASE" | gpg --batch --yes \
+              --pinentry-mode loopback --passphrase-fd 0 \
+              --armor --detach-sign --output "$artifact.asc" "$artifact"
+          done
       - name: Publish to PyPI via trusted publishing
         uses: pypa/gh-action-pypi-publish@release/v1
       - name: Attach artifacts to GitHub release
@@ -40,3 +60,4 @@ jobs:
             dist/*.whl
             dist/*.tar.gz
             dist/siliconsig
+            dist/*.asc

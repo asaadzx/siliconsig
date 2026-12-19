@@ -18,7 +18,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, utils
 
-from . import __version__
+from . import DEFAULT_PCRS, __version__
 
 CHUNK_SIZE = 1024 * 1024
 
@@ -74,14 +74,19 @@ def cmd_init(args: argparse.Namespace) -> int:
 
     state = state_dir(args)
     try:
-        tpm.initialize(state, args.hierarchy, resolve_pin(args.pin))
+        tpm.initialize(state, args.hierarchy, resolve_pin(args.pin), args.pcrs)
     except (tpm.TpmError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
     print(f"Initialized P-256 signing key under TPM hierarchy '{args.hierarchy}'.")
+    if args.pcrs:
+        print(f"Key bound to PCRs {args.pcrs}; signing requires matching values.")
     print(f"Artifacts in {state}:")
-    for name in ("primary.ctx", "key.pub", "key.priv", "public.pem"):
+    names = ["primary.ctx", "key.pub", "key.priv", "public.pem"]
+    if args.pcrs:
+        names.append("policy.dat")
+    for name in names:
         print(f"  {state / name}")
     print("Keep key.priv and primary.ctx: only your TPM can load them.")
     print("Share public.pem freely.")
@@ -194,6 +199,8 @@ def cmd_list(args: argparse.Namespace) -> int:
         "key_algorithm",
         "hash_algorithm",
         "pin_required",
+        "pcr_policy",
+        "pcr_list",
         "public_key_sha256",
     ):
         print(f"  {key}: {manifest.get(key)}")
@@ -232,7 +239,12 @@ def cmd_rotate(args: argparse.Namespace) -> int:
     print(f"Old key state saved to {backup}")
 
     return cmd_init(
-        argparse.Namespace(state_dir=str(state), hierarchy=args.hierarchy, pin=args.pin)
+        argparse.Namespace(
+            state_dir=str(state),
+            hierarchy=args.hierarchy,
+            pin=args.pin,
+            pcrs=args.pcrs,
+        )
     )
 
 
@@ -261,6 +273,14 @@ def build_parser() -> argparse.ArgumentParser:
         const=True,
         default=None,
         help="PIN for the key; omit the value to be prompted",
+    )
+    init_parser.add_argument(
+        "--pcrs",
+        nargs="?",
+        const=DEFAULT_PCRS,
+        default=None,
+        metavar="LIST",
+        help=f"bind key to PCRs (default list: {DEFAULT_PCRS})",
     )
     init_parser.set_defaults(func=cmd_init)
 
@@ -314,6 +334,13 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="?",
         const=True,
         default=None,
+    )
+    rotate_parser.add_argument(
+        "--pcrs",
+        nargs="?",
+        const=DEFAULT_PCRS,
+        default=None,
+        metavar="LIST",
     )
     rotate_parser.set_defaults(func=cmd_rotate)
 

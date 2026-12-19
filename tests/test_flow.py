@@ -12,6 +12,8 @@ import shutil
 import socket
 import subprocess
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -59,9 +61,9 @@ def _free_port_pair() -> tuple[int, int]:
             return port, port + 1
 
 
-@pytest.fixture(scope="module")
-def tpm_env(tmp_path_factory: pytest.TempPathFactory) -> str:
-    """Provide a working TCTI, starting swtpm unless one is supplied."""
+@contextmanager
+def _swtpm_env(state: Path, *, allow_override: bool) -> Iterator[str]:
+    """Set TPM2TOOLS_TCTI to a supplied TPM or a fresh local swtpm."""
     if shutil.which("tpm2_createprimary") is None:
         pytest.skip("tpm2-tools is not installed")
 
@@ -69,6 +71,8 @@ def tpm_env(tmp_path_factory: pytest.TempPathFactory) -> str:
     override = os.environ.get("SILICONSIG_TEST_TCTI")
 
     if override:
+        if not allow_override:
+            pytest.skip("this test needs its own swtpm instance")
         os.environ["TPM2TOOLS_TCTI"] = override
         try:
             yield override
@@ -83,8 +87,7 @@ def tpm_env(tmp_path_factory: pytest.TempPathFactory) -> str:
         pytest.skip("swtpm is not installed")
 
     port, control = _free_port_pair()
-
-    state = tmp_path_factory.mktemp("swtpm")
+    state.mkdir(parents=True, exist_ok=True)
     process = subprocess.Popen(
         [
             "swtpm",
@@ -105,24 +108,23 @@ def tpm_env(tmp_path_factory: pytest.TempPathFactory) -> str:
     tcti = f"swtpm:host=127.0.0.1,port={port}"
     os.environ["TPM2TOOLS_TCTI"] = tcti
 
-    environment = os.environ.copy()
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
-        probe = subprocess.run(
-            ["tpm2_startup", "-c"],
-            check=False,
-            env=environment,
-            text=True,
-            capture_output=True,
-        )
-        if probe.returncode == 0:
-            break
-        time.sleep(0.1)
-    else:
-        process.terminate()
-        pytest.fail("swtpm did not become ready")
-
     try:
+        environment = os.environ.copy()
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            probe = subprocess.run(
+                ["tpm2_startup", "-c"],
+                check=False,
+                env=environment,
+                text=True,
+                capture_output=True,
+            )
+            if probe.returncode == 0:
+                break
+            time.sleep(0.1)
+        else:
+            pytest.fail("swtpm did not become ready")
+
         yield tcti
     finally:
         process.terminate()
@@ -134,6 +136,20 @@ def tpm_env(tmp_path_factory: pytest.TempPathFactory) -> str:
             os.environ.pop("TPM2TOOLS_TCTI", None)
         else:
             os.environ["TPM2TOOLS_TCTI"] = previous
+
+
+@pytest.fixture(scope="module")
+def tpm_env(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
+    """Provide a working TCTI, starting swtpm unless one is supplied."""
+    with _swtpm_env(tmp_path_factory.mktemp("swtpm"), allow_override=True) as tcti:
+        yield tcti
+
+
+@pytest.fixture
+def fresh_swtpm(tmp_path: Path) -> Iterator[str]:
+    """Provide an isolated simulator whose PCRs can be changed safely."""
+    with _swtpm_env(tmp_path / "swtpm", allow_override=False) as tcti:
+        yield tcti
 
 
 @pytest.fixture(scope="module")
@@ -310,6 +326,46 @@ def test_pin_protected_key(tmp_path: Path, tpm_env: str) -> None:
         )
         == 0
     )
+
+
+def test_pcr_policy_binding(tmp_path: Path, fresh_swtpm: str) -> None:
+    """A PCR-bound key signs only while the selected PCRs are unchanged."""
+    state = tmp_path / "pcr-state"
+    message = tmp_path / "pcr-message.txt"
+    message.write_text("PCR protected\n")
+
+    assert main(["init", "--state-dir", str(state), "--pcrs", "sha256:0"]) == 0
+    assert (state / "policy.dat").is_file()
+    assert main(["sign", str(message), "--state-dir", str(state)]) == 0
+
+    signature = Path(str(message) + ".sig")
+    assert (
+        main(["verify", str(message), str(signature), str(state / "public.pem")]) == 0
+    )
+
+    # The two authorizations cannot be combined; reject instead of dropping one.
+    assert (
+        main(
+            [
+                "init",
+                "--state-dir",
+                str(tmp_path / "both-state"),
+                "--pcrs",
+                "sha256:0",
+                "--pin",
+                "pin",
+            ]
+        )
+        == 1
+    )
+
+    subprocess.run(
+        ["tpm2_pcrextend", "0:sha256=" + "01" * 32],
+        check=True,
+        env=os.environ.copy(),
+        capture_output=True,
+    )
+    assert main(["sign", str(message), "--state-dir", str(state)]) == 1
 
 
 def test_signature_is_randomized(signed: SimpleNamespace) -> None:

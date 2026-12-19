@@ -22,14 +22,18 @@
 | Network attacker | Change the file in transit | Signature verification fails. |
 | Network attacker | Replace the public key | Out of scope: bind the key to a certificate or trusted registry. |
 | Local unprivileged user | Sign using your key | State files are `0600`; with a PIN, a second secret is required. |
-| Local privileged attacker | Ask the TPM to sign | PIN and PCR policy can add a check; a root attacker remains powerful. |
+| Local privileged attacker | Ask the TPM to sign | A PIN adds a secret; a PCR policy requires measured-boot state. Root remains powerful. |
+| Boot-kit attacker | Change the measured boot chain | PCR-bound key refuses to sign when selected PCRs differ. |
 | Replay attacker | Reuse an old valid signature | Out of scope: no timestamp or serial number yet. |
 
 ## Residual risks
 
-- With no PIN (the default), any process running as your user can request a
-  signature. Use `--pin` to add a secret, accepting that the PIN must be stored
-  or typed by the user.
+- With no PIN or PCR policy (the default), any process running as your user can
+  request a signature. Use `--pin` for a secret or `--pcrs` for measured-boot
+  binding.
+- PIN and PCR policy are mutually exclusive: tpm2-tools 5.7 cannot merge a PIN
+  authorization into a PCR policy without silently dropping one. `init`
+  rejects the combination.
 - A PIN passed as `--pin VALUE` is visible in the process list. Use `--pin`
   with no value to be prompted, or set `SILICONSIG_PIN` in the environment.
 - The tool proves integrity relative to a key, not the identity of the signer.

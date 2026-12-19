@@ -16,10 +16,12 @@ On disk (all inside the state directory):
     * ``primary.ctx`` - a TPM-saved context of the primary key,
     * ``key.pub``     - the public area of the signing key (TPM format),
     * ``key.priv``    - the private area, encrypted by the primary key,
-    * ``public.pem``  - the public key in PEM form, safe to distribute.
+    * ``public.pem``  - the public key in PEM form, safe to distribute,
+    * ``policy.dat``  - the PCR policy digest, only when ``--pcrs`` is used.
 
 ``key.priv`` is useless without the same TPM.  A plaintext private key is
-never written to disk or returned to Python.
+never written to disk or returned to Python.  A PCR-bound key additionally
+needs a policy session in ``sign``; changing any selected PCR blocks signing.
 """
 
 from __future__ import annotations
@@ -27,6 +29,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -38,6 +41,8 @@ from . import __version__
 DEFAULT_TCTI = "swtpm:host=127.0.0.1,port=2321"
 
 KEY_ATTRIBUTES = "sign|fixedtpm|fixedparent|sensitivedataorigin|userwithauth"
+POLICY_ATTRIBUTES = "sign|fixedtpm|fixedparent|sensitivedataorigin|adminwithpolicy"
+PCR_LIST_PATTERN = re.compile(r"sha256:\d+(?:,\d+)*")
 
 
 class TpmError(RuntimeError):
@@ -90,19 +95,48 @@ def flush_transient() -> None:
     _run(["tpm2_flushcontext", "-Q", "-t"])
 
 
+def flush_sessions() -> None:
+    """Free loaded policy sessions created for PCR authorization."""
+    _run(["tpm2_flushcontext", "-Q", "-l"])
+
+
 def _auth(pin: str | None) -> list[str]:
     """Format an authorization value without putting plaintext in argv."""
     return [] if not pin else ["-p", f"hex:{pin.encode('utf-8').hex()}"]
 
 
-def initialize(state: Path, hierarchy: str, pin: str | None = None) -> None:
-    """Create the primary key and its P-256/ECDSA signing child."""
+def _check_pcrs(pcrs: str | None) -> None:
+    """Reject malformed PCR lists before handing them to tpm2-tools."""
+    if pcrs and not PCR_LIST_PATTERN.fullmatch(pcrs):
+        raise TpmError(
+            f"invalid PCR list {pcrs!r}; use 'sha256:0,1,2' style (one bank)"
+        )
+
+
+def initialize(
+    state: Path,
+    hierarchy: str,
+    pin: str | None = None,
+    pcrs: str | None = None,
+) -> None:
+    """Create the primary key and its P-256/ECDSA signing child.
+
+    ``pcrs`` binds the key to the current values of those PCRs.  With a PCR
+    policy the key has no PIN authorization: the policy session is its only
+    authorization path.  tpm2-tools 5.7 cannot merge a PIN policy into the PCR
+    policy, so combining the two is rejected instead of silently dropping one.
+    """
+    _check_pcrs(pcrs)
+    if pin and pcrs:
+        raise TpmError("a PIN and a PCR policy cannot be used on the same key")
+
     state.mkdir(parents=True, exist_ok=True)
 
     primary = state / "primary.ctx"
     public_blob = state / "key.pub"
     private_blob = state / "key.priv"
     public_pem = state / "public.pem"
+    policy_file = state / "policy.dat"
 
     flush_transient()
     _run(
@@ -120,6 +154,19 @@ def initialize(state: Path, hierarchy: str, pin: str | None = None) -> None:
         ]
     )
 
+    if pcrs:
+        # Read the current PCR values once and freeze them into a policy digest.
+        _run(
+            [
+                "tpm2_createpolicy",
+                "--policy-pcr",
+                "-l",
+                pcrs,
+                "-L",
+                str(policy_file),
+            ]
+        )
+
     flush_transient()
     _run(
         [
@@ -132,7 +179,8 @@ def initialize(state: Path, hierarchy: str, pin: str | None = None) -> None:
             "-g",
             "sha256",
             "-a",
-            KEY_ATTRIBUTES,
+            POLICY_ATTRIBUTES if pcrs else KEY_ATTRIBUTES,
+            *(["-L", str(policy_file)] if pcrs else []),
             *_auth(pin),
             "-u",
             str(public_blob),
@@ -184,20 +232,42 @@ def initialize(state: Path, hierarchy: str, pin: str | None = None) -> None:
         "key_algorithm": "ecc256:ecdsa",
         "hash_algorithm": "sha256",
         "pin_required": bool(pin),
+        "pcr_policy": bool(pcrs),
+        "pcr_list": pcrs,
         "public_key_sha256": hashlib.sha256(public_pem.read_bytes()).hexdigest(),
     }
     (state / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
 
 
+def _pcr_list_from_manifest(state: Path) -> str | None:
+    """Return the PCR list recorded at init, if this key is PCR-bound."""
+    manifest_path = state / "manifest.json"
+    if not manifest_path.is_file():
+        return None
+    manifest = json.loads(manifest_path.read_text())
+    if not manifest.get("pcr_policy"):
+        return None
+    pcrs = manifest.get("pcr_list")
+    if not pcrs:
+        raise TpmError("manifest has a PCR policy but no PCR list")
+    _check_pcrs(pcrs)
+    return pcrs
+
+
 def sign_digest(state: Path, digest: bytes, pin: str | None = None) -> bytes:
     """Sign a 32-byte SHA-256 digest inside the TPM; return DER signature."""
+    pcrs = _pcr_list_from_manifest(state)
+
     with tempfile.TemporaryDirectory(prefix="siliconsig-sign-") as temp:
         digest_file = Path(temp) / "digest.bin"
         key_context = Path(temp) / "key.ctx"
+        session_context = Path(temp) / "session.ctx"
         signature_file = Path(temp) / "sig.bin"
         digest_file.write_bytes(digest)
 
         flush_transient()
+        if pcrs:
+            flush_sessions()
         _run(
             [
                 "tpm2_load",
@@ -212,24 +282,39 @@ def sign_digest(state: Path, digest: bytes, pin: str | None = None) -> bytes:
                 str(key_context),
             ]
         )
-        _run(
-            [
-                "tpm2_sign",
-                "-Q",
-                "-c",
-                str(key_context),
-                "-g",
-                "sha256",
-                "-d",
-                *_auth(pin),
-                "-f",
-                "plain",
-                "-o",
-                str(signature_file),
-                str(digest_file),
-            ]
-        )
 
-        signature = signature_file.read_bytes()
-        flush_transient()
-        return signature
+        if pcrs:
+            # A policy session proves the current PCRs match those at init.
+            _run(
+                [
+                    "tpm2_startauthsession",
+                    "--policy-session",
+                    "-S",
+                    str(session_context),
+                ]
+            )
+            _run(["tpm2_policypcr", "-S", str(session_context), "-l", pcrs])
+
+        try:
+            _run(
+                [
+                    "tpm2_sign",
+                    "-Q",
+                    "-c",
+                    str(key_context),
+                    "-g",
+                    "sha256",
+                    "-d",
+                    *(["-p", f"session:{session_context}"] if pcrs else _auth(pin)),
+                    "-f",
+                    "plain",
+                    "-o",
+                    str(signature_file),
+                    str(digest_file),
+                ]
+            )
+            return signature_file.read_bytes()
+        finally:
+            if pcrs:
+                flush_sessions()
+            flush_transient()

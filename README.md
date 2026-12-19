@@ -135,6 +135,18 @@ siliconsig verify demo/sample.txt demo/sample.txt.sig .siliconsig/public.pem
 siliconsig tamper-demo demo/sample.txt            # flip a byte, expect INVALID
 ```
 
+Optional key protection, chosen at `init` time:
+
+```bash
+siliconsig init --pin                             # prompt for a key PIN
+siliconsig init --pcrs                            # bind to default PCRs 0-7
+siliconsig init --pcrs sha256:0,1,2                # choose the PCR list
+```
+
+`--pin` and `--pcrs` cannot be combined; tpm2-tools 5.7 cannot merge both
+policies. A PCR-bound key only signs while those PCRs still hold the values
+recorded at `init`.
+
 `verify` exits `0` for a valid signature and `1` for an invalid one, so it can
 be used in shell scripts.
 
@@ -169,6 +181,17 @@ The flushes matter. A TPM has a small number of transient object slots; a
 fresh flush before each load keeps the flow working on both real chips and
 constrained devices.
 
+With `--pcrs`, `init` adds two commands before `tpm2_create`:
+
+```text
+tpm2_createpolicy --policy-pcr -l sha256:0,1,2 -L policy.dat
+tpm2_create ... -a sign|fixedtpm|fixedparent|sensitivedataorigin|adminwithpolicy \
+                -L policy.dat -u key.pub -r key.priv
+```
+
+`policy.dat` freezes the PCR values present at `init`. `adminwithpolicy` makes
+that policy the key's authorization path instead of a user PIN.
+
 ### `sign` — hash outside, sign inside
 
 Python streams the file through SHA-256 and writes the 32-byte digest to a
@@ -183,6 +206,22 @@ tpm2_sign -Q -c key.ctx -g sha256 -d -f plain -o sig.bin digest.bin
 again. `-f plain` gives the plain ECDSA signature; for P-256 in tpm2-tools 5.7
 that output is ASN.1 DER (71 bytes starting with `30 45`), which OpenSSL and
 `cryptography` accept directly.
+
+For a PCR-bound key, the wrapper adds a policy session:
+
+```text
+tpm2_flushcontext -l
+tpm2_startauthsession --policy-session -S session.ctx
+tpm2_policypcr -S session.ctx -l sha256:0,1,2
+tpm2_sign -Q -c key.ctx -g sha256 -d -f plain \
+          -p session:session.ctx -o sig.bin digest.bin
+tpm2_flushcontext -l
+```
+
+`tpm2_policypcr` computes the policy digest from the *current* PCRs. If any
+selected PCR changed since `init`, the session cannot authorize the key and
+`tpm2_sign` fails. The session is flushed in a `finally` block so failed signs
+do not leak handles.
 
 ECDSA uses a fresh random nonce per signature, so signing the same file twice
 produces different but equally valid signatures. The tests check this.
@@ -260,12 +299,12 @@ Use `SILICONSIG_TEST_TCTI=device:/dev/tpmrm0` to test real hardware instead.
 
 These are honest scope limits, useful when defending the project:
 
-- **Empty authorization.** The demo key has no PIN or PCR policy. Anyone who
-  can open the TPM can use it to sign. A production design would add
-  `userwithauth` with a password or bind the key to PCR values.
-- **The TPM protects the key, not the signing decision.** Malware on the
-  signing machine can still ask the TPM to sign a bad file. A PIN or PCR policy
-  would add a second check.
+- **Default key has empty authorization.** Without `--pin` or `--pcrs`, anyone
+  who can open the TPM can use it to sign. Use one of those flags for a
+  protected key.
+- **The TPM protects the key, not the signing decision.** Malware on the signing
+  machine can still ask the TPM to sign a bad file. A PIN adds a secret; a PCR
+  policy ties signing to measured-boot state. They cannot be combined here.
 - **Public key distribution is out of scope.** This project proves integrity,
   not identity. A real system would bind `public.pem` to an X.509 certificate
   or a trusted registry.
@@ -284,24 +323,27 @@ These are honest scope limits, useful when defending the project:
 2. **Release automation:** `.github/workflows/release.yml` builds on `v*` tags,
    publishes to PyPI with trusted publishing, and attaches the wheel, sdist
    and standalone binary to the GitHub release.
-3. **Key protection:** `init --pin` and `sign --pin` add a TPM key PIN. The PIN
-   is sent as a hex authorization value, so plaintext does not appear in argv.
+3. **Key protection:** `init --pin` and `sign --pin` add a TPM key PIN sent as
+   a hex authorization value. `init --pcrs` binds the key to PCR values with
+   `tpm2_createpolicy`; `sign` proves those values with a `tpm2_policypcr`
+   session. The two protections are mutually exclusive in tpm2-tools 5.7.
 4. **Key lifecycle:** `list`, `export` and `rotate` plus a `manifest.json`
-   recording creation time, hierarchy, algorithms and public-key digest.
+   recording creation time, hierarchy, algorithms, PCR list and public-key
+   digest.
 5. **Interop tests:** pytest verifies a TPM signature with the `openssl dgst`
    CLI as a second independent implementation.
 6. **Docs:** [THREAT_MODEL.md](docs/THREAT_MODEL.md), a Mermaid sequence
    diagram above, and [CONTRIBUTING.md](CONTRIBUTING.md).
+7. **Binary smoke tests:** the `v*` release workflow builds
+   `scripts/build_binary.sh` and runs `--version` and `--help` on a tag only.
+8. **Signed release artifacts:** the release workflow detaches GPG `.asc`
+   signatures for the wheel, sdist and binary, attached to the GitHub release.
 
-### Remaining
+### Remaining (account setup, see section 11)
 
-- **PCR policy:** bind the signing key to measured-boot PCR values with
-  `tpm2_createpolicy` and `tpm2_policypcr`. This needs a session in `sign`.
-- **PyPI setup:** create the project on PyPI and configure trusted publishing
-  before the release workflow can upload.
-- **Binary smoke tests in CI:** run `scripts/build_binary.sh` on a tag only,
-  to keep normal CI fast.
-- **Signed release artifacts:** sign the wheel and binary with a release key.
+- Add a pending trusted publisher on PyPI so the first tag publishes the
+  project.
+- Add the two GPG secrets to the GitHub repository.
 
 ---
 
@@ -328,6 +370,65 @@ PyInstaller bundles Python and `cryptography` into one executable. It does
 The Debian script can be built and inspected on any Debian-based system.
 Arch and RPM builds need `makepkg` and `rpmbuild` respectively, so use an
 Arch or Fedora container or VM for those.
+
+---
+
+## 11. Release setup
+
+### PyPI trusted publishing
+
+The release workflow already uses the `pypi` environment. On PyPI, open your
+account sidebar → **Publishing** → **Add a pending publisher** for GitHub
+Actions and enter:
+
+| Field | Value |
+| --- | --- |
+| PyPI project name | `siliconsig` |
+| Owner | your PyPI username |
+| Repository owner | `asaadzx` |
+| Repository name | `siliconsig` |
+| Workflow filename | `release.yml` |
+| Environment name | `pypi` |
+
+A pending publisher creates the project on the first `v*` tag publish; it does
+not reserve the name beforehand. Verify the spelling on PyPI before pushing a
+tag.
+
+### GPG release secrets
+
+The workflow signs the wheel, sdist and binary with a detached GPG signature.
+Add the private key and its passphrase as repository secrets named
+`SILICONSIG_GPG_PRIVATE_KEY` and `SILICONSIG_GPG_PASSPHRASE`. To use an
+existing local key:
+
+```bash
+gpg --armor --export-secret-keys 3B7719B187336DBB > /tmp/opencode/siliconsig-release-key.asc
+gh secret set SILICONSIG_GPG_PRIVATE_KEY < /tmp/opencode/siliconsig-release-key.asc
+gh secret set SILICONSIG_GPG_PASSPHRASE
+shred -u /tmp/opencode/siliconsig-release-key.asc
+```
+
+Set the passphrase secret to an empty value if the key has no passphrase. The
+secrets are never available to pull requests from forks because the workflow
+only runs on tags.
+
+### Publish and verify
+
+After both setup steps are done:
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+The tag runs lint and tests, builds the wheel, sdist and binary, smoke-tests the
+binary, signs all three, publishes to PyPI, and attaches the files and `.asc`
+signatures to the GitHub release. Verify a downloaded artifact with:
+
+```bash
+gpg --keyserver keyserver.ubuntu.com --recv-keys 3B7719B187336DBB
+gpg --verify dist/siliconsig.asc dist/siliconsig
+```
 
 ---
 
