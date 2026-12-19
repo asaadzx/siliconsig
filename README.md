@@ -314,40 +314,7 @@ These are honest scope limits, useful when defending the project:
 
 ---
 
-## 9. Roadmap: making this a full GitHub project
-
-### Done
-
-1. **CI:** `.github/workflows/ci.yml` installs `tpm2-tools` and `swtpm`, then
-   runs ruff and pytest on every push and pull request.
-2. **Release automation:** `.github/workflows/release.yml` builds on `v*` tags,
-   publishes to PyPI with trusted publishing, and attaches the wheel, sdist
-   and standalone binary to the GitHub release.
-3. **Key protection:** `init --pin` and `sign --pin` add a TPM key PIN sent as
-   a hex authorization value. `init --pcrs` binds the key to PCR values with
-   `tpm2_createpolicy`; `sign` proves those values with a `tpm2_policypcr`
-   session. The two protections are mutually exclusive in tpm2-tools 5.7.
-4. **Key lifecycle:** `list`, `export` and `rotate` plus a `manifest.json`
-   recording creation time, hierarchy, algorithms, PCR list and public-key
-   digest.
-5. **Interop tests:** pytest verifies a TPM signature with the `openssl dgst`
-   CLI as a second independent implementation.
-6. **Docs:** [THREAT_MODEL.md](docs/THREAT_MODEL.md), a Mermaid sequence
-   diagram above, and [CONTRIBUTING.md](CONTRIBUTING.md).
-7. **Binary smoke tests:** the `v*` release workflow builds
-   `scripts/build_binary.sh` and runs `--version` and `--help` on a tag only.
-8. **Signed release artifacts:** the release workflow detaches GPG `.asc`
-   signatures for the wheel, sdist and binary, attached to the GitHub release.
-
-### Remaining (account setup, see section 11)
-
-- Add a pending trusted publisher on PyPI so the first tag publishes the
-  project.
-- Add the two GPG secrets to the GitHub repository.
-
----
-
-## 10. Binary and Linux packages
+## 9. Binary and Linux packages
 
 ### Standalone binary
 
@@ -363,72 +330,30 @@ PyInstaller bundles Python and `cryptography` into one executable. It does
 
 | Target | Files | Build |
 | --- | --- | --- |
-| Arch / AUR | `packaging/aur/PKGBUILD` | `makepkg -si` in an Arch system |
+| Fedora / RHEL Copr | `packaging/rpm/siliconsig.spec` | Built from the GitHub source tag on Fedora Copr |
 | Debian / Ubuntu | `packaging/deb/build_deb.sh` | `bash packaging/deb/build_deb.sh` |
-| Fedora / RHEL | `packaging/rpm/siliconsig.spec` | `rpmbuild -ba siliconsig.spec` |
+| Arch / pacman | `packaging/aur/PKGBUILD` | Deferred until AUR account registration is available |
 
 The Debian script can be built and inspected on any Debian-based system.
-Arch and RPM builds need `makepkg` and `rpmbuild` respectively, so use an
-Arch or Fedora container or VM for those.
+Fedora Copr builds the RPM through a Fedora build environment. An RPM from
+Copr is not an Arch/pacman package; Arch support should use a real pacman
+repository or AUR package instead.
 
----
+### Fedora Copr
 
-## 11. Release setup
-
-### PyPI trusted publishing
-
-The release workflow already uses the `pypi` environment. On PyPI, open your
-account sidebar → **Publishing** → **Add a pending publisher** for GitHub
-Actions and enter:
-
-| Field | Value |
-| --- | --- |
-| PyPI project name | `siliconsig` |
-| Owner | your PyPI username |
-| Repository owner | `asaadzx` |
-| Repository name | `siliconsig` |
-| Workflow filename | `release.yml` |
-| Environment name | `pypi` |
-
-A pending publisher creates the project on the first `v*` tag publish; it does
-not reserve the name beforehand. Verify the spelling on PyPI before pushing a
-tag.
-
-### GPG release secrets
-
-The workflow signs the wheel, sdist and binary with a detached GPG signature.
-Add the private key and its passphrase as repository secrets named
-`SILICONSIG_GPG_PRIVATE_KEY` and `SILICONSIG_GPG_PASSPHRASE`. To use an
-existing local key:
+Create a Fedora Copr project, select a supported Fedora/EPEL release, and set
+its source type to **SCM (Git)** with this repository. Use the RPM spec as
+`packaging/rpm/siliconsig.spec` and build a release tag such as `v0.1.0`.
+Fedora users can then enable the project and install:
 
 ```bash
-gpg --armor --export-secret-keys 3B7719B187336DBB > /tmp/opencode/siliconsig-release-key.asc
-gh secret set SILICONSIG_GPG_PRIVATE_KEY < /tmp/opencode/siliconsig-release-key.asc
-gh secret set SILICONSIG_GPG_PASSPHRASE
-shred -u /tmp/opencode/siliconsig-release-key.asc
+dnf copr enable asaadzx/siliconsig
+dnf install siliconsig
 ```
 
-Set the passphrase secret to an empty value if the key has no passphrase. The
-secrets are never available to pull requests from forks because the workflow
-only runs on tags.
-
-### Publish and verify
-
-After both setup steps are done:
-
-```bash
-git tag v0.1.0
-git push origin v0.1.0
-```
-
-The tag runs lint and tests, builds the wheel, sdist and binary, smoke-tests the
-binary, signs all three, publishes to PyPI, and attaches the files and `.asc`
-signatures to the GitHub release. Verify a downloaded artifact with:
-
-```bash
-gpg --keyserver keyserver.ubuntu.com --recv-keys 3B7719B187336DBB
-gpg --verify dist/siliconsig.asc dist/siliconsig
-```
+Copr publishing is separate from the GitHub Actions release workflow. It
+requires a Copr account and API credentials, and the exact `dnf` username may
+be the owner name configured in Copr.
 
 ---
 
