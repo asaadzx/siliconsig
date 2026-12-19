@@ -38,6 +38,16 @@ jobs:
         run: |
           ./dist/siliconsig --version
           ./dist/siliconsig --help > /dev/null
+      - name: Build DEB package
+        run: bash packaging/deb/build_deb.sh
+      - name: Build RPM source and spec
+        run: |
+          sudo apt-get install -y rpm
+          mkdir -p "$HOME/rpmbuild"/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS}
+          git archive --format=tar --prefix=siliconsig-0.1.0/ HEAD | gzip > "$HOME/rpmbuild/SOURCES/siliconsig-0.1.0.tar.gz"
+          cp packaging/rpm/siliconsig.spec "$HOME/rpmbuild/SPECS/"
+          rpmbuild -ba "$HOME/rpmbuild/SPECS/siliconsig.spec" --define "_topdir $HOME/rpmbuild"
+          cp "$HOME/rpmbuild/RPMS/noarch/"*.rpm dist/
       - name: Import release GPG key and sign artifacts
         env:
           GPG_PRIVATE_KEY: ${{ secrets.SILICONSIG_GPG_PRIVATE_KEY }}
@@ -48,7 +58,7 @@ jobs:
           printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --import
           umask 077
           printf '%s' "$GPG_PASSPHRASE" > "$HOME/.gpg-passphrase"
-          for artifact in dist/*.whl dist/*.tar.gz dist/siliconsig; do
+          for artifact in dist/*.whl dist/*.tar.gz dist/*.deb dist/*.rpm dist/siliconsig; do
             gpg --batch --yes --pinentry-mode loopback \
               --passphrase-file "$HOME/.gpg-passphrase" \
               --local-user 77468A8ADD063230 \
@@ -65,8 +75,12 @@ jobs:
       - name: Attach artifacts to GitHub release
         uses: softprops/action-gh-release@v2
         with:
+          name: SiliconSig v0.1.0
+          body: "TPM 2.0-backed P-256 signing with offline public-key verification. Includes the standalone binary, Python packages, DEB, RPM, and GPG signatures."
           files: |
             dist/*.whl
             dist/*.tar.gz
+            dist/*.deb
+            dist/*.rpm
             dist/siliconsig
             dist/*.asc
