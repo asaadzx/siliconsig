@@ -1,0 +1,51 @@
+name: Publish to Cloudsmith
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: GitHub release tag to publish
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  publish-deb:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install Cloudsmith CLI
+        run: |
+          python3 -m venv .cloudsmith-venv
+          .cloudsmith-venv/bin/pip install --quiet cloudsmith-cli
+      - name: Download DEB from release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release download "$RELEASE_TAG" \
+            --repo asaadzx/siliconsig \
+            --pattern '*.deb' \
+            --dir dist
+          test -n "$(find dist -maxdepth 1 -name '*.deb' -print -quit)"
+      - name: Push DEB to Cloudsmith
+        env:
+          CLOUDSMITH_API_KEY: ${{ secrets.CLOUDSMITH_API_KEY }}
+        run: |
+          set -euo pipefail
+          deb="$(find dist -maxdepth 1 -name '*.deb' -print -quit)"
+          for target in \
+            ubuntu/noble \
+            ubuntu/jammy \
+            ubuntu/focal \
+            debian/bookworm \
+            debian/bullseye \
+            debian/trixie
+          do
+            .cloudsmith-venv/bin/cloudsmith push deb \
+              "workspace-for-asaad/debian-ya9a/$target" "$deb"
+          done

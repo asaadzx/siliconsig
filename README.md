@@ -100,21 +100,31 @@ special device permissions. Real hardware is a one-variable toggle.
 
 ## 3. Install
 
-From PyPI:
+### Debian / Ubuntu (APT)
+
+```bash
+curl -1sLf 'https://dl.cloudsmith.io/public/workspace-for-asaad/debian-ya9a/setup.deb.sh' | sudo -E bash
+sudo apt-get install siliconsig
+```
+
+Review the setup script before running it. The repository signing key
+fingerprint is `FDC549BB667CF404`.
+
+### PyPI
 
 ```bash
 python3 -m pip install siliconsig
 ```
 
-Or from a checkout of this repository:
+### From source
 
 ```bash
 cd siliconsig
 python3 -m pip install -e .
 ```
 
-Both install the `siliconsig` command. You can also run it from the repository
-without installing: `python3 -m siliconsig.cli ...`.
+All three install the `siliconsig` command. You can also run it from the
+repository without installing: `python3 -m siliconsig.cli ...`.
 
 Start the simulator in the shell where you will run the tool:
 
@@ -338,14 +348,16 @@ PyInstaller bundles Python and `cryptography` into one executable. It does
 
 | Target | Files | Build |
 | --- | --- | --- |
+| Debian / Ubuntu APT | `workspace-for-asaad/debian-ya9a` | `.deb` from the GitHub release, published by `.github/workflows/cloudsmith.yml` |
+| Debian / Ubuntu direct | `packaging/deb/build_deb.sh` | `bash packaging/deb/build_deb.sh` |
 | Fedora / RHEL Copr | `packaging/rpm/siliconsig.spec` | Built from the GitHub source tag on Fedora Copr |
-| Debian / Ubuntu | `packaging/deb/build_deb.sh` | `bash packaging/deb/build_deb.sh` |
 | Arch / pacman | `packaging/aur/PKGBUILD` | Deferred until AUR account registration is available |
 
-The Debian script can be built and inspected on any Debian-based system.
-Fedora Copr builds the RPM through a Fedora build environment. An RPM from
-Copr is not an Arch/pacman package; Arch support should use a real pacman
-repository or AUR package instead.
+The Cloudsmith repository is shared with Baklava Shell. The Debian script can
+also be built and inspected on any Debian-based system. Fedora Copr builds the
+RPM through a Fedora build environment. An RPM from Copr is not an Arch/pacman
+package; Arch support should use a real pacman repository or AUR package
+instead.
 
 ### Fedora Copr
 
