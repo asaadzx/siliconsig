@@ -52,6 +52,7 @@ jobs:
           for artifact in dist/*.whl dist/*.tar.gz dist/siliconsig; do
             gpg --batch --yes --pinentry-mode loopback \
               --passphrase-file "$passphrase_file" \
+              --local-user 257FF9333AB36B3FAC0BAC5ED2749AD0519EBCC9 \
               --armor --detach-sign --output "$artifact.asc" "$artifact"
           done
       - name: Publish to PyPI via trusted publishing
