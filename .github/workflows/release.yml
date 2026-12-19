@@ -46,17 +46,10 @@ jobs:
           mkdir -p "$HOME/.gnupg"
           chmod 700 "$HOME/.gnupg"
           printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --import
-          if [[ -z "$GPG_PASSPHRASE" ]]; then
-            echo "SILICONSIG_GPG_PASSPHRASE is empty or incorrect" >&2
-            exit 2
-          fi
-          passphrase_file=$(mktemp)
-          trap 'rm -f "$passphrase_file"' EXIT
-          printf '%s' "$GPG_PASSPHRASE" > "$passphrase_file"
           for artifact in dist/*.whl dist/*.tar.gz dist/siliconsig; do
             gpg --batch --yes --pinentry-mode loopback \
-              --passphrase-file "$passphrase_file" \
-              --local-user 9F69ADBF119DF9A7\
+              --passphrase '' \
+              --local-user 9F69ADBF119DF9A7 \
               --armor --detach-sign --output "$artifact.asc" "$artifact"
           done
       - name: Publish to PyPI via trusted publishing
