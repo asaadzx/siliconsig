@@ -1,114 +1,99 @@
 # SiliconSig
 
-A small command-line tool that creates a digital signature with a key held by a
-**TPM 2.0 chip**, and verifies that signature anywhere using only a public key.
+[![CI](https://github.com/asaadzx/siliconsig/actions/workflows/ci.yml/badge.svg)](https://github.com/asaadzx/siliconsig/actions/workflows/ci.yml)
+[![Release](https://github.com/asaadzx/siliconsig/actions/workflows/release.yml/badge.svg)](https://github.com/asaadzx/siliconsig/actions/workflows/release.yml)
+[![PyPI](https://img.shields.io/pypi/v/siliconsig.svg)](https://pypi.org/project/siliconsig/)
+[![Python](https://img.shields.io/pypi/pyversions/siliconsig.svg)](https://pypi.org/project/siliconsig/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-The private key is generated inside the TPM and never appears in a file or in
-process memory as plaintext. Verification needs no TPM at all, so anyone can
-check a signature on an ordinary laptop.
+**TPM 2.0-backed file signing with offline verification.**
 
----
+SiliconSig creates a P-256 ECDSA key inside a TPM, signs file digests inside that
+TPM, and verifies signatures anywhere with only the public key. No plaintext
+private key is written to disk or returned to Python.
 
-## 1. Architecture
+## Why SiliconSig
 
-```text
-                        SIGNING MACHINE (has TPM)
-  +---------------------------------------------------------------+
-  |  file ----> SHA-256 (Python) ----> 32-byte digest              |
-  |                                        |                      |
-  |                                        v                      |
-  |  +------------- TPM 2.0 (swtpm or /dev/tpmrm0) ------------+  |
-  |  |  primary key (from TPM seed, never exported)             |  |
-  |  |        |                                                |  |
-  |  |        v                                                |  |
-  |  |  P-256 / ECDSA signing key  -- sign(digest) --> sig     |  |
-  |  +--------------------------------------------------------+  |
-  |              ^                                     |         |
-  |              | load encrypted blobs                v         |
-  |  primary.ctx  key.pub  key.priv              <file>.sig        |
-  |  public.pem ----------------------------------------------+    |
-  +-----------------------------------------------------------|---+
-                                                             |
-                                   share file, .sig, public.pem
-                                                             v
-                        VERIFYING MACHINE (no TPM needed)
-  +---------------------------------------------------------------+
-  |  SHA-256(file) + public.pem + .sig  --(cryptography)--> VALID |
-  +---------------------------------------------------------------+
-```
+- **The signing key stays in the TPM.** The files kept on disk are TPM-bound
+  blobs, not a portable private key.
+- **Verification needs no TPM.** Anyone with the file, signature, and public key
+  can check it with `cryptography`.
+- **Optional key protection.** Use a PIN, or bind the key to measured-boot PCR
+  values. The two modes are mutually exclusive.
+- **Standard signature format.** The TPM produces DER ECDSA signatures. Tests
+  also verify them with OpenSSL.
+- **Complete key lifecycle.** Create, inspect, export, and rotate keys with
+  simple commands.
 
-The same flow as a sequence diagram:
+## How it works
 
 ```mermaid
-sequenceDiagram
-    participant U as User
-    participant C as SiliconSig CLI
-    participant T as TPM (swtpm or hardware)
-    participant V as Verifier (no TPM)
-
-    U->>C: init
-    C->>T: createprimary + create (P-256 ECDSA)
-    T-->>C: encrypted private blob + public blob
-    C->>T: readpublic -f pem
-    T-->>C: public.pem
-    U->>C: sign file
-    C->>C: SHA-256(file)
-    C->>T: load blobs + sign digest
-    T-->>C: DER signature
-    C-->>U: file.sig
-    U->>V: file, file.sig, public.pem
-    V->>V: SHA-256(file) + public-key verify
-    V-->>U: VALID or INVALID
+flowchart LR
+    F[File] --> H[SHA-256 digest]
+    H --> T[TPM 2.0 ECDSA key]
+    T --> S[file.sig]
+    F --> V[Verifier]
+    S --> V
+    P[public.pem] --> V
+    V --> R{VALID or INVALID}
 ```
 
-### What stays inside the TPM vs. what is stored on disk
+1. `init` creates a primary key and a P-256 signing child inside the TPM. It
+   writes TPM-encrypted blobs to the state directory and exports the public key
+   as `public.pem`.
+2. `sign FILE` streams the file through SHA-256, asks the TPM to sign the
+   32-byte digest, and writes `FILE.sig`.
+3. `verify FILE SIG public.pem` checks the signature using only `cryptography`.
+   It never imports the TPM module.
+4. With `--pcrs`, `init` freezes the selected PCR values into a policy. `sign`
+   opens a policy session, and the TPM refuses to sign if those PCRs changed.
 
-| Item | Location | Can it be read by an attacker who steals the disk? |
+### What is stored
+
+| File | Safe to share? | Purpose |
 | --- | --- | --- |
-| Primary private key | TPM only | No. Derived from the TPM seed. |
-| P-256 private key | Generated in TPM; exported only as an encrypted blob | No. The blob is sealed by the primary key. |
-| ECDSA nonce | TPM only, fresh for every signature | No. |
-| `primary.ctx` | Disk (mode `0600`) | Encrypted TPM context; only this TPM can load it. |
-| `key.priv` | Disk (mode `0600`) | Encrypted; useless without this TPM. |
-| `key.pub` | Disk | Public data. |
-| `public.pem` | Disk | Public data; meant to be shared. |
-| `<file>.sig` | Disk | Public data; contains no key material. |
+| `primary.ctx` | No | Saved TPM context for the primary key. Mode `0600`. |
+| `key.priv` | No | TPM-encrypted private blob. Useless without this TPM. Mode `0600`. |
+| `key.pub` | Yes | Public key blob in TPM format. |
+| `public.pem` | Yes | Public key for verification. Distribute this. |
+| `manifest.json` | Yes | Key metadata and artifact health. |
+| `policy.dat` | Yes | PCR policy digest; only present with `--pcrs`. |
+| `FILE.sig` | Yes | Detached ECDSA signature. |
 
-The important claim to defend: **the plaintext private key never leaves the
-TPM.** `key.priv` is a ciphertext that the TPM can load but a offline attacker
-cannot use.
+The plaintext private key never leaves the TPM. Losing the TPM state means
+losing that key; `public.pem` should be backed up and shared intentionally.
 
----
+## Requirements
 
-## 2. Prerequisites
+### Signing machine
 
-- Linux with `tpm2-tools` 5.x: `sudo apt install tpm2-tools`
-- Python 3.10+ and `cryptography` (installed by the packaging step below).
-- For development and demos, `swtpm`: `sudo apt install swtpm`
-- For real hardware, an accessible TPM 2.0 device (`/dev/tpmrm0` recommended).
-  Your user must be in the `tss` group:
+- Linux with `tpm2-tools` 5.x.
+- Python 3.10+ for the Python package, or the standalone binary.
+- A TPM 2.0 device at `/dev/tpmrm0`, or the `swtpm` simulator.
+- For hardware access, add your user to the `tss` group and log in again:
 
   ```bash
   sudo usermod -aG tss "$USER"
-  # log out and back in, then check: tpm2_getcap properties-fixed
+  tpm2_getcap properties-fixed
   ```
 
-The local swtpm simulator is the default, so you can develop and demo without
-special device permissions. Real hardware is a one-variable toggle.
+### Verifying machine
 
----
+- Python with `cryptography`, or the standalone binary.
+- No TPM and no `tpm2-tools` needed.
 
-## 3. Install
+## Install
 
-### Debian / Ubuntu (APT)
+### Debian / Ubuntu via APT
 
 ```bash
 curl -1sLf 'https://dl.cloudsmith.io/public/workspace-for-asaad/debian-ya9a/setup.deb.sh' | sudo -E bash
 sudo apt-get install siliconsig
 ```
 
-Review the setup script before running it. The repository signing key
-fingerprint is `FDC549BB667CF404`.
+If you added the repository earlier, run `sudo apt-get update` before installing
+a new version. Review the setup script before running it. The Cloudsmith
+repository signing key fingerprint is `FDC549BB667CF404`.
 
 ### PyPI
 
@@ -116,266 +101,193 @@ fingerprint is `FDC549BB667CF404`.
 python3 -m pip install siliconsig
 ```
 
+### Standalone binary
+
+```bash
+curl -fsSLo siliconsig \
+  https://github.com/asaadzx/siliconsig/releases/latest/download/siliconsig
+chmod +x siliconsig
+./siliconsig --version
+```
+
+The one-file binary bundles Python and `cryptography`. It still needs
+`tpm2-tools` installed for signing.
+
 ### From source
 
 ```bash
+git clone https://github.com/asaadzx/siliconsig.git
 cd siliconsig
-python3 -m pip install -e .
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e .
 ```
 
-All three install the `siliconsig` command. You can also run it from the
-repository without installing: `python3 -m siliconsig.cli ...`.
+## Quick start
 
-Start the simulator in the shell where you will run the tool:
+From a source checkout, start the local simulator:
 
 ```bash
 source scripts/start_swtpm.sh
 ```
 
-To use real hardware instead, set the TCTI before running any command:
+Or use a real TPM:
 
 ```bash
 export TPM2TOOLS_TCTI=device:/dev/tpmrm0
 ```
 
-Artifacts go to `./.siliconsig` by default. Override with `--state-dir` or
-`SILICONSIG_STATE`.
-
----
-
-## 4. Usage
+The default TCTI is `swtpm:host=127.0.0.1,port=2321`. Then create a key and
+sign a file:
 
 ```bash
-source scripts/start_swtpm.sh                     # or export a hardware TCTI
-siliconsig init                                   # create the TPM signing key
-siliconsig sign demo/sample.txt                   # writes demo/sample.txt.sig
+siliconsig init
+siliconsig sign demo/sample.txt
 siliconsig verify demo/sample.txt demo/sample.txt.sig .siliconsig/public.pem
-siliconsig tamper-demo demo/sample.txt            # flip a byte, expect INVALID
+siliconsig tamper-demo demo/sample.txt
 ```
 
-Optional key protection, chosen at `init` time:
+`verify` exits `0` for a valid signature and `1` for an invalid one, so it works
+in shell scripts.
+
+## Command reference
+
+| Command | Purpose |
+| --- | --- |
+| `siliconsig init` | Create a TPM signing key and its state files. |
+| `siliconsig sign FILE` | Sign `FILE`; writes `FILE.sig`. |
+| `siliconsig verify FILE SIG PUB` | Verify offline with the public key. |
+| `siliconsig tamper-demo FILE` | Flip one byte and prove verification fails. |
+| `siliconsig list` | Show key metadata and artifact status. |
+| `siliconsig export OUTPUT` | Copy `public.pem` to `OUTPUT`. |
+| `siliconsig rotate` | Back up the old state and create a new key. |
+
+Common options:
+
+- `--state-dir DIR` selects the artifact directory. `SILICONSIG_STATE` is the
+  environment fallback. Default: `.siliconsig`.
+- `--hierarchy o|e` selects the TPM owner or endorsement hierarchy at `init`.
+  Default: `o`.
+- `--pin [PIN]` protects the key with a PIN. Omit the value to be prompted, or
+  set `SILICONSIG_PIN`. Use the same option at `sign`.
+- `--pcrs [LIST]` binds the key to PCR values. Omit the list to use
+  `sha256:0,1,2,3,4,5,6,7`. A custom list uses one bank, for example
+  `sha256:0,1,2`.
+- `--version` prints the installed version.
+
+PIN and PCR protection cannot be combined. tpm2-tools 5.7 cannot merge both
+policies without silently dropping one, so `init` rejects that combination.
+
+### Key lifecycle
 
 ```bash
-siliconsig init --pin                             # prompt for a key PIN
-siliconsig init --pcrs                            # bind to default PCRs 0-7
-siliconsig init --pcrs sha256:0,1,2                # choose the PCR list
+siliconsig list
+siliconsig export public.pem
+siliconsig rotate --state-dir .siliconsig
 ```
 
-`--pin` and `--pcrs` cannot be combined; tpm2-tools 5.7 cannot merge both
-policies. A PCR-bound key only signs while those PCRs still hold the values
-recorded at `init`.
+`rotate` moves the old state directory to a timestamped `.bak.*` directory, then
+creates a fresh key. Update verifiers with the new `public.pem`.
 
-`verify` exits `0` for a valid signature and `1` for an invalid one, so it can
-be used in shell scripts.
-
----
-
-## 5. How it works
-
-### `init` — create the key hierarchy
-
-```text
-tpm2_flushcontext -t
-tpm2_createprimary -Q -C o -g sha256 -G ecc256 -c primary.ctx
-tpm2_flushcontext -t
-tpm2_create -Q -C primary.ctx -G ecc256:ecdsa -g sha256 \
-            -a sign|fixedtpm|fixedparent|sensitivedataorigin|userwithauth \
-            -u key.pub -r key.priv
-tpm2_load -Q -C primary.ctx -u key.pub -r key.priv -c key.ctx
-tpm2_readpublic -Q -c key.ctx -f pem -o public.pem
-tpm2_flushcontext -t
-```
-
-`-C o` selects the owner hierarchy; `-C e` selects endorsement. The primary key
-is derived from a seed inside the TPM. The P-256 child is created with the
-`sign` attribute and an ECDSA/SHA-256 scheme. The `fixedtpm` and `fixedparent`
-attributes mean the key cannot be moved to a different TPM or parent.
-
-`key.ctx` is temporary: the wrapper loads the key only long enough to export
-`public.pem`. Note that `tpm2_exportpublic` does not exist in tpm2-tools 5.x —
-the correct command is `tpm2_readpublic -f pem`.
-
-The flushes matter. A TPM has a small number of transient object slots; a
-fresh flush before each load keeps the flow working on both real chips and
-constrained devices.
-
-With `--pcrs`, `init` adds two commands before `tpm2_create`:
-
-```text
-tpm2_createpolicy --policy-pcr -l sha256:0,1,2 -L policy.dat
-tpm2_create ... -a sign|fixedtpm|fixedparent|sensitivedataorigin|adminwithpolicy \
-                -L policy.dat -u key.pub -r key.priv
-```
-
-`policy.dat` freezes the PCR values present at `init`. `adminwithpolicy` makes
-that policy the key's authorization path instead of a user PIN.
-
-### `sign` — hash outside, sign inside
-
-Python streams the file through SHA-256 and writes the 32-byte digest to a
-temporary file. Then:
-
-```text
-tpm2_load -Q -C primary.ctx -u key.pub -r key.priv -c key.ctx
-tpm2_sign -Q -c key.ctx -g sha256 -d -f plain -o sig.bin digest.bin
-```
-
-`-d` says the input file is already a digest, so the TPM does not hash it
-again. `-f plain` gives the plain ECDSA signature; for P-256 in tpm2-tools 5.7
-that output is ASN.1 DER (71 bytes starting with `30 45`), which OpenSSL and
-`cryptography` accept directly.
-
-For a PCR-bound key, the wrapper adds a policy session:
-
-```text
-tpm2_flushcontext -l
-tpm2_startauthsession --policy-session -S session.ctx
-tpm2_policypcr -S session.ctx -l sha256:0,1,2
-tpm2_sign -Q -c key.ctx -g sha256 -d -f plain \
-          -p session:session.ctx -o sig.bin digest.bin
-tpm2_flushcontext -l
-```
-
-`tpm2_policypcr` computes the policy digest from the *current* PCRs. If any
-selected PCR changed since `init`, the session cannot authorize the key and
-`tpm2_sign` fails. The session is flushed in a `finally` block so failed signs
-do not leak handles.
-
-ECDSA uses a fresh random nonce per signature, so signing the same file twice
-produces different but equally valid signatures. The tests check this.
-
-### `verify` — public key only
-
-```python
-public_key = serialization.load_pem_public_key(pub_path.read_bytes())
-digest = sha256_file(file_path)
-public_key.verify(sig, digest, ec.ECDSA(utils.Prehashed(hashes.SHA256())))
-```
-
-`Prehashed(SHA256)` tells `cryptography` that the bytes are a digest, not a
-message, so it does not hash twice. No `tpm2-*` command appears in this code
-path; a test sets a deliberately invalid `TPM2TOOLS_TCTI` and verification
-still succeeds.
-
-### `tamper-demo` — prove integrity
-
-It copies the signed file, flips byte 0 with XOR `0x01`, and verifies the
-original signature against the copy. Verification must fail: a one-byte edit
-destroys the signature.
-
----
-
-## 6. Demo output
-
-```text
-$ bash scripts/demo.sh
-swtpm ready (TPM2TOOLS_TCTI=swtpm:host=127.0.0.1,port=2321)
-=== 1. init: create the key inside the TPM ===
-Initialized P-256 signing key under TPM hierarchy 'o'.
-Artifacts in /home/asaad/Projects/siliconsig/.siliconsig-demo:
-  /home/asaad/Projects/siliconsig/.siliconsig-demo/primary.ctx
-  /home/asaad/Projects/siliconsig/.siliconsig-demo/key.pub
-  /home/asaad/Projects/siliconsig/.siliconsig-demo/key.priv
-  /home/asaad/Projects/siliconsig/.siliconsig-demo/public.pem
-Keep key.priv and primary.ctx: only your TPM can load them.
-Share public.pem freely.
-
-=== 2. sign: hash the file, sign the digest inside the TPM ===
-Signed demo/sample.txt -> demo/sample.txt.sig
-
-=== 3. verify: public key only, no TPM needed ===
-VALID: demo/sample.txt.sig matches demo/sample.txt
-
-=== 4. tamper-demo: one byte changes, verification fails ===
-Tampered copy: demo/sample.tampered.txt (flipped byte 0)
-Verifying the original signature against the tampered copy...
-INVALID: the one-byte change was detected.
-tamper-demo: OK (verification correctly failed)
-
-Demo complete.
-```
-
-The run above used the local swtpm simulator through tpm2-tools 5.7 and
-Python 3.14. Your paths will differ if you run it from another directory.
-Set `TPM2TOOLS_TCTI=device:/dev/tpmrm0` to run the same demo on real hardware.
-
----
-
-## 7. Tests
+### Protected keys
 
 ```bash
-python3 -m pytest -q
+siliconsig init --pin                 # prompt for a PIN
+siliconsig sign FILE --pin            # prompt again at signing time
+
+siliconsig init --pcrs                # bind to default PCRs 0-7
+siliconsig init --pcrs sha256:0,1,2   # choose the PCR list
 ```
 
-The suite starts its own swtpm on a free port, so it is self-contained.
-The verification-only test runs even without `tpm2-tools` or `swtpm`.
-Use `SILICONSIG_TEST_TCTI=device:/dev/tpmrm0` to test real hardware instead.
+A PIN passed directly on the command line is visible in the process list. Use
+the prompt form or `SILICONSIG_PIN` for real secrets.
 
----
+## Distributing signatures
 
-## 8. Limitations and threat model
+Send the verifier three files:
 
-These are honest scope limits, useful when defending the project:
-
-- **Default key has empty authorization.** Without `--pin` or `--pcrs`, anyone
-  who can open the TPM can use it to sign. Use one of those flags for a
-  protected key.
-- **The TPM protects the key, not the signing decision.** Malware on the signing
-  machine can still ask the TPM to sign a bad file. A PIN adds a secret; a PCR
-  policy ties signing to measured-boot state. They cannot be combined here.
-- **Public key distribution is out of scope.** This project proves integrity,
-  not identity. A real system would bind `public.pem` to an X.509 certificate
-  or a trusted registry.
-- **No timestamp or anti-replay.** A valid signature stays valid forever. Add
-  signed timestamps or a serial number if freshness matters.
-- **File hashing is streamed**, so memory use stays constant for large files.
-
----
-
-## 9. Binary and Linux packages
-
-### Standalone binary
+1. The original file.
+2. Its `.sig` file.
+3. `public.pem` from the same key state.
 
 ```bash
-bash scripts/build_binary.sh
-./dist/siliconsig --version
+siliconsig verify document.pdf document.pdf.sig public.pem
 ```
 
-PyInstaller bundles Python and `cryptography` into one executable. It does
-**not** bundle `tpm2-tools`; those must be installed on the target machine.
+The signature proves that the file was not changed since signing. It does not
+prove who signed it. Bind `public.pem` to a trusted registry or certificate if
+identity matters.
 
-### Package targets
+## Release artifacts
 
-| Target | Files | Build |
+GitHub releases include the wheel, sdist, standalone binary, DEB, RPM, and a
+detached GPG `.asc` signature for each file. The release signing key is
+`77468A8ADD063230`.
+
+- Download releases: <https://github.com/asaadzx/siliconsig/releases>
+- Python package: <https://pypi.org/project/siliconsig/>
+- APT repository: `workspace-for-asaad/debian-ya9a` on Cloudsmith
+
+## Development
+
+```bash
+sudo apt install tpm2-tools swtpm
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e . pytest ruff build pyinstaller
+```
+
+Run the same checks as CI:
+
+```bash
+ruff check siliconsig tests
+ruff format --check siliconsig tests
+python -m pytest -q
+```
+
+The test suite starts its own `swtpm` when available and skips TPM-dependent
+tests when the tools are missing. To test a real TPM instead:
+
+```bash
+export SILICONSIG_TEST_TCTI=device:/dev/tpmrm0
+python -m pytest -q
+```
+
+Run the end-to-end demo with:
+
+```bash
+bash scripts/demo.sh
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for design rules and change requirements.
+
+## Package targets
+
+| Target | Source | Status |
 | --- | --- | --- |
-| Debian / Ubuntu APT | `workspace-for-asaad/debian-ya9a` | `.deb` from the GitHub release, published by `.github/workflows/cloudsmith.yml` |
-| Debian / Ubuntu direct | `packaging/deb/build_deb.sh` | `bash packaging/deb/build_deb.sh` |
-| Fedora / RHEL Copr | `packaging/rpm/siliconsig.spec` | Built from the GitHub source tag on Fedora Copr |
-| Arch / pacman | `packaging/aur/PKGBUILD` | Deferred until AUR account registration is available |
+| Debian / Ubuntu APT | Cloudsmith `workspace-for-asaad/debian-ya9a` | Ubuntu 26.04, 24.04, 22.04, 20.04; Debian 13, 12, 11 |
+| Debian / Ubuntu direct | [packaging/deb/build_deb.sh](packaging/deb/build_deb.sh) | Buildable from source |
+| PyPI | [pyproject.toml](pyproject.toml) | Published |
+| Fedora / RHEL | [packaging/rpm/siliconsig.spec](packaging/rpm/siliconsig.spec) | RPM built for releases; Copr setup documented |
+| Arch / AUR | [packaging/aur/PKGBUILD](packaging/aur/PKGBUILD) | Deferred; registration is closed |
 
-The Cloudsmith repository is shared with Baklava Shell. The Debian script can
-also be built and inspected on any Debian-based system. Fedora Copr builds the
-RPM through a Fedora build environment. An RPM from Copr is not an Arch/pacman
-package; Arch support should use a real pacman repository or AUR package
-instead.
+Fedora Copr is separate from GitHub Actions. See
+[packaging/copr/README.md](packaging/copr/README.md). An RPM from Copr is not a
+pacman package; Arch support needs a real pacman repository or AUR package.
 
-### Fedora Copr
+## Security and limitations
 
-Create a Fedora Copr project, select a supported Fedora/EPEL release, and set
-its source type to **SCM (Git)** with this repository. Use the RPM spec as
-`packaging/rpm/siliconsig.spec` and build a release tag such as `v0.1.0`.
-Fedora users can then enable the project and install:
+- The default key has empty authorization. Use `--pin` or `--pcrs` on a signing
+  machine you care about.
+- The TPM protects the key, not the signing decision. Malware running as your
+  user can still ask an unprotected TPM key to sign a file.
+- PIN and PCR policy are mutually exclusive in this version.
+- The tool proves integrity relative to a key, not the identity of the signer.
+- There is no timestamp or serial number, so an old valid signature stays
+  valid.
+- File hashing is streamed, so memory use stays constant for large files.
 
-```bash
-dnf copr enable asaadzx/siliconsig
-dnf install siliconsig
-```
-
-Copr publishing is separate from the GitHub Actions release workflow. It
-requires a Copr account and API credentials, and the exact `dnf` username may
-be the owner name configured in Copr.
-
----
+Full details are in [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
 
 ## License
 

@@ -39,6 +39,7 @@ jobs:
           set -euo pipefail
           deb="$(find dist -maxdepth 1 -name '*.deb' -print -quit)"
           for target in \
+            ubuntu/resolute \
             ubuntu/noble \
             ubuntu/jammy \
             ubuntu/focal \
@@ -47,5 +48,6 @@ jobs:
             debian/trixie
           do
             .cloudsmith-venv/bin/cloudsmith push deb \
+              --republish \
               "workspace-for-asaad/debian-ya9a/$target" "$deb"
           done
