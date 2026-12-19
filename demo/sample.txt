@@ -1,0 +1,4 @@
+SiliconSig demonstration file.
+
+This message is signed by a P-256 key whose private half never leaves the TPM.
+Anyone with public.pem can verify the signature without a TPM.

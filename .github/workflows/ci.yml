@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y swtpm tpm2-tools
+      - name: Install Python packages
+        run: python -m pip install -e . pytest ruff build
+      - name: Lint
+        run: |
+          ruff check siliconsig tests
+          ruff format --check siliconsig tests
+      - name: Test
+        run: python -m pytest -q

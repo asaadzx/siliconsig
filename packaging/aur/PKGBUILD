@@ -1,0 +1,23 @@
+# Maintainer: asaadzx <asaadzx@users.noreply.github.com>
+pkgname=siliconsig
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="TPM 2.0-backed digital signatures with offline public-key verification"
+arch=('any')
+url="https://github.com/asaadzx/siliconsig"
+license=('MIT')
+depends=('python' 'python-cryptography' 'tpm2-tools')
+makedepends=('git' 'python-build' 'python-installer' 'python-setuptools' 'python-wheel')
+source=("git+$url.git#tag=v$pkgver")
+sha256sums=('SKIP')
+
+build() {
+  cd "$srcdir/$pkgname"
+  python -m build --wheel --no-isolation
+}
+
+package() {
+  cd "$srcdir/$pkgname"
+  python -m installer --destdir="$pkgdir" dist/*.whl
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

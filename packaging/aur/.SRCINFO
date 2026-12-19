@@ -1,0 +1,19 @@
+pkgbase = siliconsig
+	pkgdesc = TPM 2.0-backed digital signatures with offline public-key verification
+	pkgver = 0.1.0
+	pkgrel = 1
+	url = https://github.com/asaadzx/siliconsig
+	arch = any
+	license = MIT
+	depends = python
+	depends = python-cryptography
+	depends = tpm2-tools
+	makedepends = git
+	makedepends = python-build
+	makedepends = python-installer
+	makedepends = python-setuptools
+	makedepends = python-wheel
+	source = git+https://github.com/asaadzx/siliconsig.git#tag=v0.1.0
+	sha256sums = SKIP
+
+pkgname = siliconsig

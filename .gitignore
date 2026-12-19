@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+.build-venv/
+.pytest_cache/
+.ruff_cache/
+
+# TPM artifacts (private blobs and contexts are TPM-encrypted, but still secret material)
+*.ctx
+*.pub
+*.priv
+*.sig
+*.tampered.*
+.siliconsig/
+.siliconsig-demo/
+.swtpm/
+
+# Editors / OS
+.DS_Store
+*.swp

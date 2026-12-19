@@ -1,0 +1,42 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y swtpm tpm2-tools
+      - name: Install Python packages
+        run: python -m pip install -e . pytest ruff build pyinstaller
+      - name: Lint and test
+        run: |
+          ruff check siliconsig tests
+          ruff format --check siliconsig tests
+          python -m pytest -q
+      - name: Build wheel and sdist
+        run: python -m build
+      - name: Build standalone binary
+        run: bash scripts/build_binary.sh
+      - name: Publish to PyPI via trusted publishing
+        uses: pypa/gh-action-pypi-publish@release/v1
+      - name: Attach artifacts to GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.whl
+            dist/*.tar.gz
+            dist/siliconsig
