@@ -39,15 +39,27 @@ jobs:
           ./dist/siliconsig --version
           ./dist/siliconsig --help > /dev/null
       - name: Build DEB package
-        run: bash packaging/deb/build_deb.sh
-      - name: Build RPM source and spec
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: VERSION="${VERSION#v}" bash packaging/deb/build_deb.sh
+      - name: Build RPM package
+        env:
+          VERSION: ${{ github.ref_name }}
         run: |
-          sudo apt-get install -y rpm python3-pip python3-setuptools
-          mkdir -p "$HOME/rpmbuild"/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS}
-          git archive --format=tar --prefix=siliconsig-0.1.0/ HEAD | gzip > "$HOME/rpmbuild/SOURCES/siliconsig-0.1.0.tar.gz"
-          cp packaging/rpm/siliconsig.spec "$HOME/rpmbuild/SPECS/"
-          rpmbuild -ba "$HOME/rpmbuild/SPECS/siliconsig.spec" --define "_topdir $HOME/rpmbuild"
-          cp "$HOME/rpmbuild/RPMS/noarch/"*.rpm dist/
+          VERSION="${VERSION#v}"
+          mkdir -p /tmp/rpm-src
+          sed -i "s/^Version:.*/Version: $VERSION/" packaging/rpm/siliconsig.spec
+          git archive --format=tar --prefix="siliconsig-$VERSION/" HEAD | gzip > "/tmp/rpm-src/siliconsig-$VERSION.tar.gz"
+          cp packaging/rpm/siliconsig.spec /tmp/rpm-src/
+          docker run --rm -e "VERSION=$VERSION" -v /tmp/rpm-src:/src fedora:latest bash -lc '
+            dnf install -y rpm-build python3-devel python3-pip python3-setuptools python3-wheel >/dev/null &&
+            mkdir -p /root/rpmbuild/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS} &&
+            cp "/src/siliconsig-$VERSION.tar.gz" /root/rpmbuild/SOURCES/ &&
+            cp /src/siliconsig.spec /root/rpmbuild/SPECS/ &&
+            rpmbuild -ba /root/rpmbuild/SPECS/siliconsig.spec &&
+            cp /root/rpmbuild/RPMS/noarch/*.rpm /src/
+          '
+          cp /tmp/rpm-src/*.rpm dist/
       - name: Import release GPG key and sign artifacts
         env:
           GPG_PRIVATE_KEY: ${{ secrets.SILICONSIG_GPG_PRIVATE_KEY }}
@@ -72,10 +84,11 @@ jobs:
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: dist-pypi
+          skip-existing: true
       - name: Attach artifacts to GitHub release
         uses: softprops/action-gh-release@v2
         with:
-          name: SiliconSig v0.1.0
+          name: SiliconSig ${{ github.ref_name }}
           body: "TPM 2.0-backed P-256 signing with offline public-key verification. Includes the standalone binary, Python packages, DEB, RPM, and GPG signatures."
           files: |
             dist/*.whl

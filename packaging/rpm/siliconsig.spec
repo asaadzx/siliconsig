@@ -10,6 +10,7 @@ BuildArch:      noarch
 
 BuildRequires:  python3-devel
 BuildRequires:  python3-setuptools
+BuildRequires:  python3-wheel
 BuildRequires:  python3-pip
 Requires:       tpm2-tools
 Requires:       python3-cryptography
@@ -22,10 +23,10 @@ signatures with a public key on any machine, with no TPM required.
 %autosetup -n %{name}-%{version}
 
 %build
-%py3_build
+%{__python3} -m pip wheel --no-build-isolation --no-deps --progress-bar off -w dist .
 
 %install
-%py3_install
+%{__python3} -m pip install --no-deps --progress-bar off --root %{buildroot} dist/*.whl
 
 %files
 %license LICENSE

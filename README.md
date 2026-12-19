@@ -100,12 +100,20 @@ special device permissions. Real hardware is a one-variable toggle.
 
 ## 3. Install
 
+From PyPI:
+
+```bash
+python3 -m pip install siliconsig
+```
+
+Or from a checkout of this repository:
+
 ```bash
 cd siliconsig
 python3 -m pip install -e .
 ```
 
-This installs the `siliconsig` command. You can also run it from the repository
+Both install the `siliconsig` command. You can also run it from the repository
 without installing: `python3 -m siliconsig.cli ...`.
 
 Start the simulator in the shell where you will run the tool:
