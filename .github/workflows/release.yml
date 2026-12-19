@@ -46,14 +46,22 @@ jobs:
           mkdir -p "$HOME/.gnupg"
           chmod 700 "$HOME/.gnupg"
           printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --import
+          umask 077
+          printf '%s' "$GPG_PASSPHRASE" > "$HOME/.gpg-passphrase"
           for artifact in dist/*.whl dist/*.tar.gz dist/siliconsig; do
             gpg --batch --yes --pinentry-mode loopback \
-              --passphrase '' \
-              --local-user 9F69ADBF119DF9A7 \
+              --passphrase-file "$HOME/.gpg-passphrase" \
+              --local-user 77468A8ADD063230 \
               --armor --detach-sign --output "$artifact.asc" "$artifact"
           done
+      - name: Prepare PyPI distributions
+        run: |
+          mkdir -p dist-pypi
+          cp dist/*.whl dist/*.tar.gz dist-pypi/
       - name: Publish to PyPI via trusted publishing
         uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist-pypi
       - name: Attach artifacts to GitHub release
         uses: softprops/action-gh-release@v2
         with:
