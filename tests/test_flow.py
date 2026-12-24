@@ -407,3 +407,85 @@ def test_signature_is_randomized(signed: SimpleNamespace) -> None:
         )
         == 0
     )
+
+
+def test_openpgp_export_and_detached_signature(
+    signed: SimpleNamespace, tmp_path: Path
+) -> None:
+    """GnuPG imports the exported key and verifies detached TPM signatures."""
+    if shutil.which("gpg") is None:
+        pytest.skip("gpg is not installed")
+
+    gnupg = tmp_path / "gnupg"
+    gnupg.mkdir(mode=0o700)
+    public_asc = tmp_path / "public.asc"
+    signature_asc = tmp_path / "message.asc"
+    userid = "SiliconSig Test <test@example.invalid>"
+
+    assert (
+        main(
+            [
+                "pgp-export",
+                "--state-dir",
+                str(signed.state),
+                "--userid",
+                userid,
+                "-o",
+                str(public_asc),
+            ]
+        )
+        == 0
+    )
+    assert public_asc.read_text().startswith("-----BEGIN PGP PUBLIC KEY BLOCK-----")
+
+    imported = subprocess.run(
+        ["gpg", "--homedir", str(gnupg), "--batch", "--import", str(public_asc)],
+        check=False,
+        text=True,
+        capture_output=True,
+    )
+    assert imported.returncode == 0, imported.stderr
+    assert "public key" in imported.stderr
+
+    assert (
+        main(
+            [
+                "pgp-sign",
+                str(signed.message),
+                "--state-dir",
+                str(signed.state),
+                "-o",
+                str(signature_asc),
+            ]
+        )
+        == 0
+    )
+    assert signature_asc.read_text().startswith("-----BEGIN PGP SIGNATURE-----")
+
+    verified = subprocess.run(
+        [
+            "gpg",
+            "--homedir",
+            str(gnupg),
+            "--verify",
+            str(signature_asc),
+            str(signed.message),
+        ],
+        check=False,
+        text=True,
+        capture_output=True,
+    )
+    assert verified.returncode == 0, verified.stderr
+    assert "Good signature" in verified.stderr
+
+    tampered = signed.root / "pgp-tampered.txt"
+    data = bytearray(signed.message.read_bytes())
+    data[0] ^= 0x01
+    tampered.write_bytes(data)
+    rejected = subprocess.run(
+        ["gpg", "--homedir", str(gnupg), "--verify", str(signature_asc), str(tampered)],
+        check=False,
+        text=True,
+        capture_output=True,
+    )
+    assert rejected.returncode != 0

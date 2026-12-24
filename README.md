@@ -160,6 +160,8 @@ in shell scripts.
 | `siliconsig tamper-demo FILE` | Flip one byte and prove verification fails. |
 | `siliconsig list` | Show key metadata and artifact status. |
 | `siliconsig export OUTPUT` | Copy `public.pem` to `OUTPUT`. |
+| `siliconsig pgp-export` | Export the TPM key as an armored OpenPGP public key. |
+| `siliconsig pgp-sign FILE` | Create an armored OpenPGP detached signature. |
 | `siliconsig rotate` | Back up the old state and create a new key. |
 
 Common options:
@@ -217,6 +219,28 @@ siliconsig verify document.pdf document.pdf.sig public.pem
 The signature proves that the file was not changed since signing. It does not
 prove who signed it. Bind `public.pem` to a trusted registry or certificate if
 identity matters.
+
+## OpenPGP-compatible keys
+
+The same TPM key can be exported as a standard OpenPGP (GnuPG-compatible)
+public key and used to create armored detached signatures. The private key
+still never leaves the TPM.
+
+```bash
+siliconsig pgp-export --userid "Your Name <you@example.com>" -o public.asc
+siliconsig pgp-sign document.pdf -o document.pdf.asc
+
+gpg --import public.asc
+gpg --verify document.pdf.asc document.pdf
+```
+
+`pgp-export` writes `public.asc` in the state directory by default and prints
+the OpenPGP fingerprint. `pgp-sign` writes `FILE.asc` by default. Both commands
+accept `--state-dir`, `--pin`, and `-o/--output`. Use a User ID with an address
+you control, or your privacy address, if the key will be published.
+
+This supports ECDSA P-256 keys with SHA-256 only. OpenPGP encryption and
+subkeys are not implemented.
 
 ## Release artifacts
 

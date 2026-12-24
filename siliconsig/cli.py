@@ -12,6 +12,7 @@ import getpass
 import hashlib
 import os
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 from cryptography.exceptions import InvalidSignature
@@ -21,6 +22,7 @@ from cryptography.hazmat.primitives.asymmetric import ec, utils
 from . import DEFAULT_PCRS, __version__
 
 CHUNK_SIZE = 1024 * 1024
+DEFAULT_PGP_USERID = "SiliconSig TPM Key <siliconsig@tpm.invalid>"
 
 
 def sha256_file(path: Path) -> bytes:
@@ -30,6 +32,36 @@ def sha256_file(path: Path) -> bytes:
         for chunk in iter(lambda: handle.read(CHUNK_SIZE), b""):
             digest.update(chunk)
     return digest.digest()
+
+
+def file_chunks(path: Path):
+    """Yield a file in fixed-size chunks for constant-memory hashing."""
+    with path.open("rb") as handle:
+        yield from iter(lambda: handle.read(CHUNK_SIZE), b"")
+
+
+def key_created(state: Path) -> int:
+    """Return the key creation time recorded at init as a Unix timestamp."""
+    manifest = state / "manifest.json"
+    if manifest.is_file():
+        import json
+
+        created = json.loads(manifest.read_text()).get("created_utc")
+        if created:
+            return int(datetime.fromisoformat(created).timestamp())
+    return int((state / "public.pem").stat().st_mtime)
+
+
+def require_signing_state(state: Path) -> str | None:
+    """Return an error message if TPM signing artifacts are missing."""
+    missing = [
+        name
+        for name in ("primary.ctx", "key.pub", "key.priv", "public.pem")
+        if not (state / name).is_file()
+    ]
+    if missing:
+        return "run 'siliconsig init' first; missing: " + ", ".join(missing)
+    return None
 
 
 def state_dir(args: argparse.Namespace) -> Path:
@@ -102,16 +134,9 @@ def cmd_sign(args: argparse.Namespace) -> int:
         return 2
 
     state = state_dir(args)
-    missing = [
-        name
-        for name in ("primary.ctx", "key.pub", "key.priv")
-        if not (state / name).is_file()
-    ]
-    if missing:
-        print(
-            "error: run 'siliconsig init' first; missing: " + ", ".join(missing),
-            file=sys.stderr,
-        )
+    error = require_signing_state(state)
+    if error:
+        print(f"error: {error}", file=sys.stderr)
         return 2
 
     try:
@@ -222,6 +247,73 @@ def cmd_export(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_pgp_export(args: argparse.Namespace) -> int:
+    from . import openpgp, tpm
+
+    state = state_dir(args)
+    error = require_signing_state(state)
+    if error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+
+    def sign_digest(digest: bytes) -> bytes:
+        return tpm.sign_digest(state, digest, resolve_pin(args.pin))
+
+    try:
+        armored, fp = openpgp.export_public_key(
+            (state / "public.pem").read_bytes(),
+            args.userid,
+            key_created(state),
+            sign_digest,
+        )
+    except (tpm.TpmError, OSError, TypeError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    output = Path(args.output).expanduser() if args.output else state / "public.asc"
+    output.write_text(armored)
+    print(f"Exported OpenPGP public key to {output}")
+    print(f"Fingerprint: {openpgp.format_fingerprint(fp)}")
+    return 0
+
+
+def cmd_pgp_sign(args: argparse.Namespace) -> int:
+    from . import openpgp, tpm
+
+    file_path = Path(args.file).expanduser()
+    if not file_path.is_file():
+        print(f"error: no such file: {file_path}", file=sys.stderr)
+        return 2
+
+    state = state_dir(args)
+    error = require_signing_state(state)
+    if error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+
+    def sign_digest(digest: bytes) -> bytes:
+        return tpm.sign_digest(state, digest, resolve_pin(args.pin))
+
+    try:
+        armored = openpgp.detached_signature(
+            (state / "public.pem").read_bytes(),
+            key_created(state),
+            int(datetime.now(timezone.utc).timestamp()),
+            sign_digest,
+            file_chunks(file_path),
+        )
+    except (tpm.TpmError, OSError, TypeError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    output = (
+        Path(args.output).expanduser() if args.output else Path(str(file_path) + ".asc")
+    )
+    output.write_text(armored)
+    print(f"Signed {file_path} -> {output}")
+    return 0
+
+
 def cmd_rotate(args: argparse.Namespace) -> int:
     state = state_dir(args)
     if not (state / "manifest.json").is_file():
@@ -231,7 +323,6 @@ def cmd_rotate(args: argparse.Namespace) -> int:
         return 2
 
     import shutil
-    from datetime import datetime, timezone
 
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     backup = state.with_name(f"{state.name}.bak.{stamp}")
@@ -319,6 +410,44 @@ def build_parser() -> argparse.ArgumentParser:
     export_parser.add_argument("output")
     export_parser.add_argument("--state-dir", help="artifact directory")
     export_parser.set_defaults(func=cmd_export)
+
+    pgp_export_parser = commands.add_parser(
+        "pgp-export", help="export the TPM key as an OpenPGP public key"
+    )
+    pgp_export_parser.add_argument("--state-dir", help="artifact directory")
+    pgp_export_parser.add_argument(
+        "--userid",
+        default=DEFAULT_PGP_USERID,
+        help="OpenPGP User ID, for example 'Your Name <you@example.com>'",
+    )
+    pgp_export_parser.add_argument(
+        "-o", "--output", help="output .asc file (default: STATE/public.asc)"
+    )
+    pgp_export_parser.add_argument(
+        "--pin",
+        nargs="?",
+        const=True,
+        default=None,
+        help="PIN for the key; omit the value to be prompted",
+    )
+    pgp_export_parser.set_defaults(func=cmd_pgp_export)
+
+    pgp_sign_parser = commands.add_parser(
+        "pgp-sign", help="create an OpenPGP detached signature inside the TPM"
+    )
+    pgp_sign_parser.add_argument("file")
+    pgp_sign_parser.add_argument("--state-dir", help="artifact directory")
+    pgp_sign_parser.add_argument(
+        "-o", "--output", help="output .asc file (default: FILE.asc)"
+    )
+    pgp_sign_parser.add_argument(
+        "--pin",
+        nargs="?",
+        const=True,
+        default=None,
+        help="PIN for the key; omit the value to be prompted",
+    )
+    pgp_sign_parser.set_defaults(func=cmd_pgp_sign)
 
     rotate_parser = commands.add_parser(
         "rotate", help="back up the key and create a new one"
