@@ -1,8 +1,9 @@
 name: Publish to Cloudsmith
 
 on:
-  release:
-    types: [published]
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
   workflow_dispatch:
     inputs:
       tag:
@@ -15,6 +16,7 @@ permissions:
 
 jobs:
   publish-deb:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     steps:
       - name: Install Cloudsmith CLI
@@ -24,7 +26,7 @@ jobs:
       - name: Download DEB from release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          RELEASE_TAG: ${{ inputs.tag || github.event.workflow_run.head_branch }}
         run: |
           set -euo pipefail
           gh release download "$RELEASE_TAG" \
