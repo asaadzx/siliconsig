@@ -1,5 +1,5 @@
 Name:           siliconsig
-Version:        0.2.0
+Version:        0.2.1
 Release:        1%{?dist}
 Summary:        TPM 2.0-backed digital signature CLI
 
