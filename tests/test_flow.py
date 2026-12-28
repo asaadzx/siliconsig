@@ -343,22 +343,6 @@ def test_pcr_policy_binding(tmp_path: Path, fresh_swtpm: str) -> None:
         main(["verify", str(message), str(signature), str(state / "public.pem")]) == 0
     )
 
-    # The two authorizations cannot be combined; reject instead of dropping one.
-    assert (
-        main(
-            [
-                "init",
-                "--state-dir",
-                str(tmp_path / "both-state"),
-                "--pcrs",
-                "sha256:0",
-                "--pin",
-                "pin",
-            ]
-        )
-        == 1
-    )
-
     subprocess.run(
         ["tpm2_pcrextend", "0:sha256=" + "01" * 32],
         check=True,
@@ -366,6 +350,89 @@ def test_pcr_policy_binding(tmp_path: Path, fresh_swtpm: str) -> None:
         capture_output=True,
     )
     assert main(["sign", str(message), "--state-dir", str(state)]) == 1
+
+
+def test_combined_pin_and_pcr_policy(tmp_path: Path, fresh_swtpm: str) -> None:
+    """A key with both PIN and PCR protection requires both at signing time."""
+    state = tmp_path / "combined-state"
+    message = tmp_path / "combined-message.txt"
+    message.write_text("PIN and PCR protected\n")
+    signature = Path(str(message) + ".sig")
+
+    assert (
+        main(
+            [
+                "init",
+                "--state-dir",
+                str(state),
+                "--pin",
+                "combined-pin",
+                "--pcrs",
+                "sha256:0",
+            ]
+        )
+        == 0
+    )
+    assert (state / "policy.dat").is_file()
+    manifest = (state / "manifest.json").read_text()
+    assert '"pin_required": true' in manifest
+    assert '"pcr_policy": true' in manifest
+
+    assert (
+        main(["sign", str(message), "--state-dir", str(state), "--pin", "combined-pin"])
+        == 0
+    )
+    assert (
+        main(["verify", str(message), str(signature), str(state / "public.pem")]) == 0
+    )
+
+    # Changing a PCR blocks signing even with the right PIN.
+    subprocess.run(
+        ["tpm2_pcrextend", "0:sha256=" + "02" * 32],
+        check=True,
+        env=os.environ.copy(),
+        capture_output=True,
+    )
+    assert (
+        main(["sign", str(message), "--state-dir", str(state), "--pin", "combined-pin"])
+        == 1
+    )
+
+    # A separate key state checks the PIN half without DA lockout interference.
+    pin_state = tmp_path / "pin-check-state"
+    assert (
+        main(
+            [
+                "init",
+                "--state-dir",
+                str(pin_state),
+                "--pin",
+                "combined-pin",
+                "--pcrs",
+                "sha256:0",
+            ]
+        )
+        == 0
+    )
+    assert (
+        main(
+            ["sign", str(message), "--state-dir", str(pin_state), "--pin", "wrong-pin"]
+        )
+        == 1
+    )
+    assert (
+        main(
+            [
+                "sign",
+                str(message),
+                "--state-dir",
+                str(pin_state),
+                "--pin",
+                "combined-pin",
+            ]
+        )
+        == 0
+    )
 
 
 def test_signature_is_randomized(signed: SimpleNamespace) -> None:

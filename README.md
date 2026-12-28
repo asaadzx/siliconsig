@@ -18,8 +18,8 @@ private key is written to disk or returned to Python.
   blobs, not a portable private key.
 - **Verification needs no TPM.** Anyone with the file, signature, and public key
   can check it with `cryptography`.
-- **Optional key protection.** Use a PIN, or bind the key to measured-boot PCR
-  values. The two modes are mutually exclusive.
+- **Optional key protection.** Use a PIN, bind the key to measured-boot PCR
+  values, or combine both in one policy.
 - **Standard signature format.** The TPM produces DER ECDSA signatures. Tests
   also verify them with OpenSSL.
 - **Complete key lifecycle.** Create, inspect, export, and rotate keys with
@@ -177,8 +177,9 @@ Common options:
   `sha256:0,1,2`.
 - `--version` prints the installed version.
 
-PIN and PCR protection cannot be combined. tpm2-tools 5.7 cannot merge both
-policies without silently dropping one, so `init` rejects that combination.
+PIN and PCR protection can be combined: the policy session includes both
+`PolicyPCR` and `PolicyAuthValue`, so signing requires the correct PIN and
+matching PCR values.
 
 ### Key lifecycle
 
@@ -199,6 +200,7 @@ siliconsig sign FILE --pin            # prompt again at signing time
 
 siliconsig init --pcrs                # bind to default PCRs 0-7
 siliconsig init --pcrs sha256:0,1,2   # choose the PCR list
+siliconsig init --pin --pcrs          # require both PIN and PCR values
 ```
 
 A PIN passed directly on the command line is visible in the process list. Use
@@ -305,7 +307,7 @@ pacman package; Arch support needs a real pacman repository or AUR package.
   machine you care about.
 - The TPM protects the key, not the signing decision. Malware running as your
   user can still ask an unprotected TPM key to sign a file.
-- PIN and PCR policy are mutually exclusive in this version.
+- PIN and PCR policy can be combined with `init --pin --pcrs`.
 - The tool proves integrity relative to a key, not the identity of the signer.
 - There is no timestamp or serial number, so an old valid signature stays
   valid.

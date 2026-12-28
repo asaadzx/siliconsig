@@ -22,6 +22,8 @@ On disk (all inside the state directory):
 ``key.priv`` is useless without the same TPM.  A plaintext private key is
 never written to disk or returned to Python.  A PCR-bound key additionally
 needs a policy session in ``sign``; changing any selected PCR blocks signing.
+A key with both a PIN and PCRs requires ``PolicyPCR`` and ``PolicyAuthValue``
+in that policy session, so both secrets and PCR state must match.
 """
 
 from __future__ import annotations
@@ -100,9 +102,45 @@ def flush_sessions() -> None:
     _run(["tpm2_flushcontext", "-Q", "-l"])
 
 
+def _pin_hex(pin: str) -> str:
+    """Encode a PIN as hex so plaintext never appears in argv."""
+    return pin.encode("utf-8").hex()
+
+
 def _auth(pin: str | None) -> list[str]:
     """Format an authorization value without putting plaintext in argv."""
-    return [] if not pin else ["-p", f"hex:{pin.encode('utf-8').hex()}"]
+    return [] if not pin else ["-p", f"hex:{_pin_hex(pin)}"]
+
+
+def _create_policy(state: Path, pcrs: str, pin: str | None) -> None:
+    """Build the authPolicy digest for ``--pcrs`` (with optional PIN).
+
+    ``PolicyAuthValue`` folds the object's authValue into the policy digest,
+    so a combined key can only be used with a policy session that satisfies
+    both the PCR values and the PIN.
+    """
+    policy_file = state / "policy.dat"
+    if not pin:
+        _run(["tpm2_createpolicy", "--policy-pcr", "-l", pcrs, "-L", str(policy_file)])
+        return
+
+    with tempfile.TemporaryDirectory(prefix="siliconsig-policy-") as temp:
+        session_context = Path(temp) / "policy.ctx"
+        _run(["tpm2_startauthsession", "--policy-session", "-S", str(session_context)])
+        try:
+            _run(["tpm2_policypcr", "-S", str(session_context), "-l", pcrs])
+            _run(
+                [
+                    "tpm2_policyauthvalue",
+                    "-S",
+                    str(session_context),
+                    "-L",
+                    str(policy_file),
+                ]
+            )
+        finally:
+            flush_sessions()
+    flush_transient()
 
 
 def _check_pcrs(pcrs: str | None) -> None:
@@ -121,14 +159,11 @@ def initialize(
 ) -> None:
     """Create the primary key and its P-256/ECDSA signing child.
 
-    ``pcrs`` binds the key to the current values of those PCRs.  With a PCR
-    policy the key has no PIN authorization: the policy session is its only
-    authorization path.  tpm2-tools 5.7 cannot merge a PIN policy into the PCR
-    policy, so combining the two is rejected instead of silently dropping one.
+    ``pcrs`` binds the key to the current values of those PCRs.  A policy
+    session is the only authorization path for a PCR-bound key; adding ``pin``
+    folds ``PolicyAuthValue`` into that same policy, so both are required.
     """
     _check_pcrs(pcrs)
-    if pin and pcrs:
-        raise TpmError("a PIN and a PCR policy cannot be used on the same key")
 
     state.mkdir(parents=True, exist_ok=True)
 
@@ -156,16 +191,7 @@ def initialize(
 
     if pcrs:
         # Read the current PCR values once and freeze them into a policy digest.
-        _run(
-            [
-                "tpm2_createpolicy",
-                "--policy-pcr",
-                "-l",
-                pcrs,
-                "-L",
-                str(policy_file),
-            ]
-        )
+        _create_policy(state, pcrs, pin)
 
     flush_transient()
     _run(
@@ -294,7 +320,17 @@ def sign_digest(state: Path, digest: bytes, pin: str | None = None) -> bytes:
                 ]
             )
             _run(["tpm2_policypcr", "-S", str(session_context), "-l", pcrs])
+            if pin:
+                _run(["tpm2_policyauthvalue", "-S", str(session_context)])
 
+        auth = (
+            [
+                "-p",
+                f"session:{session_context}" + (f"+hex:{_pin_hex(pin)}" if pin else ""),
+            ]
+            if pcrs
+            else _auth(pin)
+        )
         try:
             _run(
                 [
@@ -305,7 +341,7 @@ def sign_digest(state: Path, digest: bytes, pin: str | None = None) -> bytes:
                     "-g",
                     "sha256",
                     "-d",
-                    *(["-p", f"session:{session_context}"] if pcrs else _auth(pin)),
+                    *auth,
                     "-f",
                     "plain",
                     "-o",

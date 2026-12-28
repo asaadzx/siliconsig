@@ -31,9 +31,9 @@
 - With no PIN or PCR policy (the default), any process running as your user can
   request a signature. Use `--pin` for a secret or `--pcrs` for measured-boot
   binding.
-- PIN and PCR policy are mutually exclusive: tpm2-tools 5.7 cannot merge a PIN
-  authorization into a PCR policy without silently dropping one. `init`
-  rejects the combination.
+- Combining PIN and PCR protection requires a policy session that satisfies
+  both `PolicyAuthValue` and `PolicyPCR`. Use `init --pin --pcrs`; do not pass
+  `--pin VALUE` on the command line.
 - A PIN passed as `--pin VALUE` is visible in the process list. Use `--pin`
   with no value to be prompted, or set `SILICONSIG_PIN` in the environment.
 - The tool proves integrity relative to a key, not the identity of the signer.
